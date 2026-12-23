@@ -5,15 +5,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import http
+import inspect
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
+from droidrun.tools.android.vision_model_distribution import (
+    DeviceResolution,
+    VisionModelCatalog,
+    VisionModelPackage,
+    parse_device_resolution_report,
+    resolution_error_response,
+    resolution_success_response,
+)
 from droidrun.tools.driver.base import DeviceDisconnectedError
 
 logger = logging.getLogger("droidrun")
@@ -62,6 +71,7 @@ class ReversePortalClient:
         auth_token: str | None = None,
         expected_device_id: str | None = None,
         timeout: float = 10.0,
+        vision_model_catalog: VisionModelCatalog | None = None,
     ) -> None:
         self.listen_url = validate_android_portal_reverse_url(listen_url)
         parsed = urlparse(self.listen_url)
@@ -79,11 +89,19 @@ class ReversePortalClient:
         self._auth_token = auth_token
         self._expected_device_id = expected_device_id
         self._timeout = timeout
+        self._vision_model_catalog = vision_model_catalog
 
         self._server: Server | None = None
         self._connection: ServerConnection | None = None
         self._connection_ready = asyncio.Event()
         self._pending: dict[str, asyncio.Future[Any]] = {}
+        self._device_resolution: DeviceResolution | None = None
+        self._device_resolution_event = asyncio.Event()
+        self._device_resolution_listeners: list[
+            Callable[[DeviceResolution], Any]
+        ] = []
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._scheduled_vision_models: set[tuple[str, str, str]] = set()
 
     async def connect(self) -> None:
         if self._server is None:
@@ -144,7 +162,7 @@ class ReversePortalClient:
 
         try:
             async for message in connection:
-                await self._handle_message(message)
+                await self._handle_message(message, connection)
         except ConnectionClosed as exc:
             logger.info("Portal reverse disconnected: %s", exc)
         finally:
@@ -153,7 +171,11 @@ class ReversePortalClient:
                 self._connection_ready.clear()
             self._fail_pending(DeviceDisconnectedError("Portal reverse connection closed"))
 
-    async def _handle_message(self, message: str | bytes) -> None:
+    async def _handle_message(
+        self,
+        message: str | bytes,
+        connection: Optional[ServerConnection] = None,
+    ) -> None:
         if isinstance(message, bytes):
             logger.debug("Ignoring unexpected binary reverse payload (%d bytes)", len(message))
             return
@@ -162,6 +184,13 @@ class ReversePortalClient:
             data = json.loads(message)
         except json.JSONDecodeError:
             logger.debug("Ignoring non-JSON reverse payload")
+            return
+
+        if data.get("method") == "device/resolution/report":
+            await self._handle_device_resolution_report(
+                data,
+                connection or self._connection,
+            )
             return
 
         message_id = data.get("id")
@@ -184,6 +213,113 @@ class ReversePortalClient:
             return
 
         pending.set_result(self._unwrap_payload(data))
+
+    @property
+    def device_resolution(self) -> DeviceResolution | None:
+        return self._device_resolution
+
+    def add_device_resolution_listener(
+        self,
+        listener: Callable[[DeviceResolution], Any],
+    ) -> None:
+        self._device_resolution_listeners.append(listener)
+
+    async def wait_for_device_resolution(
+        self,
+        timeout: float | None = None,
+    ) -> DeviceResolution:
+        if self._device_resolution is not None:
+            return self._device_resolution
+        try:
+            await asyncio.wait_for(
+                self._device_resolution_event.wait(),
+                timeout=timeout or self._timeout,
+            )
+        except TimeoutError as exc:
+            raise ConnectionError("Timed out waiting for Portal display resolution") from exc
+        resolution = self._device_resolution
+        if resolution is None:
+            raise ConnectionError("Portal did not report a display resolution")
+        return resolution
+
+    async def _handle_device_resolution_report(
+        self,
+        data: Dict[str, Any],
+        connection: Optional[ServerConnection],
+    ) -> None:
+        request_id = data.get("id")
+        params = data.get("params")
+        try:
+            resolution = parse_device_resolution_report(params)
+        except ValueError as error:
+            if connection is not None and request_id is not None:
+                await connection.send(
+                    json.dumps(resolution_error_response(str(request_id), str(error)))
+                )
+            return
+
+        self._device_resolution = resolution
+        self._device_resolution_event.set()
+        if connection is not None and request_id is not None:
+            await connection.send(
+                json.dumps(resolution_success_response(str(request_id), resolution))
+            )
+
+        for listener in tuple(self._device_resolution_listeners):
+            try:
+                result = listener(resolution)
+                if inspect.isawaitable(result):
+                    self._schedule_background_task(result)
+            except Exception:
+                logger.exception("Device resolution listener failed")
+        self._schedule_vision_model_distribution(resolution)
+
+    def _schedule_vision_model_distribution(self, resolution: DeviceResolution) -> None:
+        catalog = self._vision_model_catalog
+        if catalog is None:
+            return
+        selected: list[VisionModelPackage] = []
+        for model in catalog.models_for_resolution(resolution):
+            key = (model.app_id, model.model_id, model.version)
+            if key in self._scheduled_vision_models:
+                continue
+            self._scheduled_vision_models.add(key)
+            selected.append(model)
+        if selected:
+            self._schedule_background_task(self._install_vision_models(selected))
+
+    async def _install_vision_models(
+        self,
+        models: List[VisionModelPackage],
+    ) -> None:
+        for model in models:
+            try:
+                await self._request(
+                    "vision/model/install",
+                    {
+                        "url": model.url,
+                        "sha256": model.sha256,
+                        "activate": False,
+                    },
+                )
+                logger.info(
+                    "Requested vision model install: app=%s bucket=%s model=%s@%s",
+                    model.app_id,
+                    model.bucket_id,
+                    model.model_id,
+                    model.version,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to request vision model install: model=%s@%s",
+                    model.model_id,
+                    model.version,
+                )
+
+    def _schedule_background_task(self, awaitable: Awaitable[Any]) -> None:
+        task = asyncio.create_task(awaitable)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _fail_pending(self, error: Exception) -> None:
         pending = list(self._pending.values())
