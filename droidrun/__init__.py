@@ -1,70 +1,80 @@
-"""
-Droidrun - A framework for controlling Android devices through LLM agents.
+"""Droidrun package with lazy legacy exports.
+
+The deterministic control plane must be able to start without importing the
+legacy LLM Agent, Macro, MCP or driver stack. Existing package-level SDK names
+remain available through ``__getattr__`` for backwards compatibility.
 """
 
+from __future__ import annotations
+
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 import logging
-from importlib.metadata import version
+from pathlib import Path
+import tomllib
+from typing import TYPE_CHECKING, Any
 
 
-# 教程注释：这里读取已安装包的版本号，让 CLI、日志或 SDK 使用者都能拿到统一版本信息。
-__version__ = version("droidrun")
+try:
+    __version__ = version("droidrun")
+except PackageNotFoundError:
+    try:
+        project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        with project.open("rb") as source:
+            __version__ = tomllib.load(source)["project"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        __version__ = "unknown"
 
-# Attach a default CLILogHandler so that every consumer (CLI, TUI, SDK,
-# tools-only) gets visible output without explicit setup.  CLI and TUI
-# replace this with their own handler via ``configure_logging()``.
+
 from droidrun.log_handlers import CLILogHandler
+
 
 _logger = logging.getLogger("droidrun")
 _logger.addHandler(CLILogHandler())
 _logger.setLevel(logging.INFO)
 _logger.propagate = False
 
-# Import main classes for easier access
-from droidrun.agent import ResultEvent
-from droidrun.agent.droid import DroidAgent
-from droidrun.agent.utils.llm_picker import load_llm
 
-# Import configuration classes
-from droidrun.config_manager import (
-    # Agent configs
-    AgentConfig,
-    AppCardConfig,
-    FastAgentConfig,
-    CredentialsConfig,
-    # Feature configs
-    DeviceConfig,
-    DroidConfig,
-    ExecutorConfig,
-    LLMProfile,
-    LoggingConfig,
-    ManagerConfig,
-    TelemetryConfig,
-    ToolsConfig,
-    TracingConfig,
-)
+_LAZY_EXPORTS = {
+    "ResultEvent": ("droidrun.agent", "ResultEvent"),
+    "DroidAgent": ("droidrun.agent.droid", "DroidAgent"),
+    "load_llm": ("droidrun.agent.utils.llm_picker", "load_llm"),
+    "AgentConfig": ("droidrun.config_manager", "AgentConfig"),
+    "AppCardConfig": ("droidrun.config_manager", "AppCardConfig"),
+    "FastAgentConfig": ("droidrun.config_manager", "FastAgentConfig"),
+    "CredentialsConfig": ("droidrun.config_manager", "CredentialsConfig"),
+    "DeviceConfig": ("droidrun.config_manager", "DeviceConfig"),
+    "DroidConfig": ("droidrun.config_manager", "DroidConfig"),
+    "ExecutorConfig": ("droidrun.config_manager", "ExecutorConfig"),
+    "LLMProfile": ("droidrun.config_manager", "LLMProfile"),
+    "LoggingConfig": ("droidrun.config_manager", "LoggingConfig"),
+    "ManagerConfig": ("droidrun.config_manager", "ManagerConfig"),
+    "TelemetryConfig": ("droidrun.config_manager", "TelemetryConfig"),
+    "ToolsConfig": ("droidrun.config_manager", "ToolsConfig"),
+    "TracingConfig": ("droidrun.config_manager", "TracingConfig"),
+    "MacroPlayer": ("droidrun.macro", "MacroPlayer"),
+    "ActivityMonitorConfig": ("droidrun.monitor_config", "ActivityMonitorConfig"),
+    "replay_macro_file": ("droidrun.macro", "replay_macro_file"),
+    "replay_macro_folder": ("droidrun.macro", "replay_macro_folder"),
+    "AndroidDriver": ("droidrun.tools", "AndroidDriver"),
+    "DeviceDriver": ("droidrun.tools", "DeviceDriver"),
+    "PortalDriver": ("droidrun.tools", "PortalDriver"),
+    "RecordingDriver": ("droidrun.tools", "RecordingDriver"),
+}
 
-# Import macro functionality
-from droidrun.macro import MacroPlayer, replay_macro_file, replay_macro_folder
-from droidrun.tools import AndroidDriver, DeviceDriver, PortalDriver, RecordingDriver
-
-
-# 教程注释：__all__ 决定了这个包对外公开的“主接口清单”，相当于给 SDK 用户准备的官方入口表。
-# Make main components available at package level
 __all__ = [
-    # Agent
+    "__version__",
     "DroidAgent",
     "load_llm",
     "ResultEvent",
-    # Tools / Drivers
+    "ActivityMonitorConfig",
     "DeviceDriver",
     "AndroidDriver",
     "PortalDriver",
     "RecordingDriver",
-    # Macro
     "MacroPlayer",
     "replay_macro_file",
     "replay_macro_folder",
-    # Configuration
     "DroidConfig",
     "AgentConfig",
     "FastAgentConfig",
@@ -79,3 +89,36 @@ __all__ = [
     "CredentialsConfig",
     "LLMProfile",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    export = _LAZY_EXPORTS.get(name)
+    if export is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attribute = export
+    value = getattr(import_module(module_name), attribute)
+    globals()[name] = value
+    return value
+
+
+if TYPE_CHECKING:
+    from droidrun.agent import ResultEvent
+    from droidrun.agent.droid import DroidAgent
+    from droidrun.agent.utils.llm_picker import load_llm
+    from droidrun.config_manager import (
+        AgentConfig,
+        AppCardConfig,
+        CredentialsConfig,
+        DeviceConfig,
+        DroidConfig,
+        ExecutorConfig,
+        LLMProfile,
+        LoggingConfig,
+        ManagerConfig,
+        TelemetryConfig,
+        ToolsConfig,
+        TracingConfig,
+    )
+    from droidrun.macro import MacroPlayer, replay_macro_file, replay_macro_folder
+    from droidrun.monitor_config import ActivityMonitorConfig
+    from droidrun.tools import AndroidDriver, DeviceDriver, PortalDriver, RecordingDriver

@@ -1,5 +1,25 @@
 # droidrun 源码分析索引
 
+> **历史存档说明**
+>
+> 本目录是旧 LLM Agent 架构的源码教学分析存档，记录了保留在仓库中的旧模块，不再描述默认启动路径。
+>
+> 当前默认控制端使用确定性后端控制面，安装与启动为：
+>
+> ```bash
+> uv sync
+> uv run droidrun serve
+> ```
+>
+> 默认环境不安装旧 Agent 依赖；需要阅读或运行这些模块时，先显式安装：
+>
+> ```bash
+> uv sync --extra legacy
+> uv run --extra legacy droidrun legacy --help
+> ```
+>
+> 当前架构和运维说明请以 [README](../../README.md) 与 [控制面文档](../control-plane.md) 为准。下文涉及的旧聊天 TUI、Manager/Executor/FastAgent、Macro、MCP、设备驱动、LLM Provider、Tracing、持久 WebSocket 模型推送均不属于默认 `droidrun serve` 流程。
+
 > 本索引按编号维护。每完成一轮分析，新增条目并附一句话摘要。
 
 ## 规则与模板

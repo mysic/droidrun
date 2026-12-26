@@ -3,7 +3,24 @@
 
 _version: 5
 
-# === Agent Settings ===
+# === Control Plane Publisher ===
+# The static directory used for signed release/status documents.
+control_plane:
+  package_root: ~/.local/state/droidrun/public
+  # HTTPS keeps static serving behind a TLS reverse proxy or CDN.
+  # HTTP starts droidrun's small local file server on this URL's host and port,
+  # and mounts package_root beneath this URL's path prefix.
+  # package_base_url: http://127.0.0.1:8080/models
+  package_base_url: https://packages.example.com/droidrun
+
+# === Local Activity Monitor ===
+# Uses the default control-plane dependencies. Set port to null to disable.
+monitor:
+  host: 127.0.0.1
+  port: 8766
+  open: true
+
+# === Agent Settings === 以下配置项可忽略
 agent:
   # Maximum number of steps per task
   max_steps: 15

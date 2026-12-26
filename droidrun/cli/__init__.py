@@ -1,11 +1,19 @@
-"""
-Droidrun CLI Module.
+"""Command-line packages for the control plane and retained legacy CLI."""
 
-This module provides command-line interfaces for interacting with Android devices.
-"""
+from __future__ import annotations
 
-from droidrun.cli.main import cli
+from importlib import import_module
+from typing import Any
 
 
-# 教程注释：包级导出 CLI 主入口，外部可直接通过 droidrun.cli 引用命令组。
 __all__ = ["cli"]
+
+
+def __getattr__(name: str) -> Any:
+    # Preserve ``from droidrun.cli import cli`` without loading the legacy
+    # Agent stack when callers only import a submodule such as ``cli.tui``.
+    if name == "cli":
+        value = import_module("droidrun.cli.main").cli
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

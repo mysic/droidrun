@@ -9,6 +9,7 @@ from droidrun.agent.providers.registry import VARIANT_ENV_KEY_SLOT
 from droidrun.config_manager.env_keys import API_KEY_ENV_VARS, load_env_key_sources
 from droidrun.config_manager.path_resolver import PathResolver
 from droidrun.mcp.config import MCPConfig, MCPServerConfig
+from droidrun.monitor_config import ActivityMonitorConfig
 
 
 # ---------- Config Schema ----------
@@ -222,6 +223,7 @@ class DroidConfig:
     credentials: CredentialsConfig = field(default_factory=CredentialsConfig)
     external_agents: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     mcp: MCPConfig = field(default_factory=MCPConfig)
+    monitor: ActivityMonitorConfig = field(default_factory=ActivityMonitorConfig)
 
     def __post_init__(self):
         """Ensure default profiles exist."""
@@ -267,6 +269,11 @@ class DroidConfig:
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary."""
         result = asdict(self)
+        result["monitor"] = {
+            "host": self.monitor.host,
+            "port": self.monitor.port,
+            "open": self.monitor.open_browser,
+        }
         # Convert LLMProfile objects to dicts
         result["llm_profiles"] = {
             name: asdict(profile) for name, profile in self.llm_profiles.items()
@@ -323,6 +330,12 @@ class DroidConfig:
 
         # External agents config - just pass through as-is
         external_agents = data.get("external_agents", {})
+        monitor_data = data.get("monitor") or {}
+        monitor = (
+            ActivityMonitorConfig.from_mapping(monitor_data)
+            if monitor_data.get("port") is not None
+            else ActivityMonitorConfig()
+        )
 
         # Parse MCP config
         mcp_data = data.get("mcp", {}) or {}
@@ -354,6 +367,7 @@ class DroidConfig:
             credentials=CredentialsConfig(**data.get("credentials", {})),
             external_agents=external_agents,
             mcp=mcp_config,
+            monitor=monitor,
         )
 
     @classmethod
