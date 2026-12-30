@@ -49,6 +49,10 @@ from droidrun.control_plane.signing import (
     release_payload,
     verify_release_document,
 )
+from droidrun.control_plane.workflow_packages import (
+    sign_portal_workflow_package,
+    verify_portal_workflow_package,
+)
 from droidrun.control_plane.store import ConflictError, ControlPlaneStore
 
 
@@ -209,7 +213,7 @@ class ControlPlaneService:
                     str(payload["version"]),
                 )
             artifact = ModelArtifact.from_dict(payload)
-        created = self.store.save_model(artifact.to_dict())
+        created = self.store.save_release_model(artifact.to_dict())
         if created:
             self.store.append_audit(
                 "model.registered",
@@ -583,7 +587,7 @@ class ControlPlaneService:
 
         models: list[ModelArtifact] = []
         for model_id, model_version in model_refs:
-            model_raw = self.store.get_model(model_id, model_version)
+            model_raw = self.store.get_release_model(model_id, model_version)
             if model_raw is None:
                 raise ValueError(f"model {model_id}@{model_version} is not registered")
             model = ModelArtifact.from_dict(model_raw)
@@ -654,6 +658,49 @@ class ControlPlaneService:
         if document is None:
             return False
         return verify_release_document(document, self.signing_key)
+
+    def publish_portal_workflow_package(
+        self,
+        unsigned_payload: Mapping[str, Any],
+        *,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Sign and publish a Portal workflow package; never invoke a Portal run."""
+        document = sign_portal_workflow_package(unsigned_payload, self.signing_key)
+        bundle_id = document["bundle_id"]
+        existing = self.store.get_portal_workflow_package(bundle_id)
+        if existing is not None and existing != document:
+            raise ValueError(
+                f"portal workflow package {bundle_id} already exists and is immutable"
+            )
+        package_url = self.publisher.publish_workflow_package(bundle_id, document)
+        self.store.save_portal_workflow_package(document)
+        self.store.append_audit(
+            "portal_workflow_package.published",
+            actor,
+            "portal_workflow_package",
+            bundle_id,
+            {
+                "workflow": (
+                    f"{document['workflow']['workflow_id']}@"
+                    f"{document['workflow']['version']}"
+                ),
+                "channel": document["channel"],
+                "rollout_percent": document["rollout_percent"],
+                "sha256": document["payload_sha256"],
+                "package_url": package_url,
+            },
+        )
+        return {
+            "document": document,
+            "package_url": package_url,
+        }
+
+    def verify_portal_workflow_package(self, bundle_id: str) -> bool:
+        document = self.store.get_portal_workflow_package(bundle_id)
+        if document is None:
+            return False
+        return verify_portal_workflow_package(document, self.signing_key)
 
     def change_release_status(
         self,
@@ -820,7 +867,7 @@ class ControlPlaneService:
         reports = self.store.list_results()
         return {
             "workflows": self.store.list_workflows(),
-            "models": self.store.list_models(),
+            "models": self.store.list_model_artifacts(),
             "releases": releases,
             "metrics": aggregate_metrics(reports),
             "recent_reports": latest_reports(reports, 100),
@@ -848,8 +895,9 @@ def create_default_service() -> ControlPlaneService:
     store = ControlPlaneStore(
         os.environ.get("DROIDRUN_CONTROL_DB", state_dir / "control-plane.sqlite3")
     )
+    configured_key_path = config.signing_key_path or state_dir / "release-signing-key.json"
     signing_key = SigningKey.load_or_create(
-        os.environ.get("DROIDRUN_SIGNING_KEY", state_dir / "release-signing-key.json")
+        os.environ.get("DROIDRUN_SIGNING_KEY", configured_key_path)
     )
     publisher = StaticHttpsPackagePublisher(
         config.package_root,

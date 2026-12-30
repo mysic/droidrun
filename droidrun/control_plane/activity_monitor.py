@@ -152,7 +152,7 @@ class ControlPlaneActivityFeed:
             return
         if event_type == "model.registered":
             model_id, _, version = subject_id.rpartition("@")
-            document = self.service.store.get_model(model_id, version)
+            document = self.service.store.get_release_model(model_id, version)
             data = document if document is not None else data
             self._record("system", "catalog", f"模型已注册：{subject_id}", data)
             return

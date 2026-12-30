@@ -9,7 +9,12 @@
 - 总体设计：`docs/superpowers/specs/2026-12-24-portal-http-model-sync-design.md`
 - 实施计划：`docs/superpowers/plans/2026-12-25-portal-http-model-sync-implementation-plan.md`
 
-Portal 本地工作流运行时的控制服务配套规格和实施计划尚未在本仓库建立。Portal 的设计和计划只能作为跨仓库背景，不能单独授权控制端实现签名工作流发布、进度接收或结果汇总。控制服务不提供远程启动入口；任务何时启动由 Portal 本机用户决定。开始这些开发前必须先建立控制端自己的总体设计和阶段计划。
+Portal 本地工作流运行时的控制服务配套规格和实施计划已建立：
+
+- `docs/superpowers/specs/2026-12-31-portal-workflow-package-distribution-design.md`
+- `docs/superpowers/plans/2026-12-31-portal-workflow-package-distribution-plan.md`
+
+该契约只覆盖签名工作流包发布与 Portal 本地安装消费，不提供远程启动入口；任务何时启动仍由 Portal 本机用户决定。Portal 的设计不能单独授权本仓库扩大控制面能力。
 
 ## 2. 控制端职责
 

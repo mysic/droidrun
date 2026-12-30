@@ -21,6 +21,21 @@ def _number(value: int | float | None, suffix: str = "") -> str:
     return "—" if value is None else f"{value:g}{suffix}"
 
 
+def _model_table_rows(models: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [
+        (
+            item["model_id"],
+            item["version"],
+            item["app_id"],
+            item["aspect_bucket"],
+            item["runtime"],
+            item["sha256"][:12] + "…",
+            item["uri"],
+        )
+        for item in models
+    ]
+
+
 class ControlPlaneTUI(App):
     """Read-oriented backend console; it never starts an LLM Agent or device driver."""
 
@@ -109,7 +124,7 @@ class ControlPlaneTUI(App):
             ),
             "models": (
                 "models-table",
-                ("模型", "版本", "App", "兼容版本", "运行时", "SHA-256", "制品"),
+                ("模型", "版本", "App", "比例桶", "运行时", "SHA-256", "制品"),
             ),
             "groups": (
                 "groups-table",
@@ -232,18 +247,7 @@ class ControlPlaneTUI(App):
             )
             for item in workflows
         ]
-        model_rows = [
-            (
-                item["model_id"],
-                item["version"],
-                item["app_id"],
-                ", ".join(item["app_versions"]),
-                item["runtime"],
-                item["sha256"][:12] + "…",
-                item["uri"],
-            )
-            for item in models
-        ]
+        model_rows = _model_table_rows(models)
         self._replace_rows(self.query_one("#workflows-table", DataTable), workflow_rows)
         self._replace_rows(self.query_one("#models-table", DataTable), model_rows)
 

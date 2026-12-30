@@ -83,6 +83,38 @@ def workflow_register(json_file: str, actor: str) -> None:
     )
 
 
+@cli.group("workflow-package")
+def workflow_package_group() -> None:
+    """Publish signed Portal-local workflow packages."""
+
+
+@workflow_package_group.command("publish")
+@click.argument("json_file")
+@click.option("--actor", default="operator", show_default=True)
+def workflow_package_publish(json_file: str, actor: str) -> None:
+    document = _load_document(json_file)
+    try:
+        published = create_default_service().publish_portal_workflow_package(
+            document,
+            actor=actor,
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    signed = published["document"]
+    click.echo(
+        json.dumps(
+            {
+                "bundle_id": signed["bundle_id"],
+                "package_url": published["package_url"],
+                "payload_sha256": signed["payload_sha256"],
+                "key_id": signed["key_id"],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
 @cli.group("model")
 def model_group() -> None:
     """Register immutable model artifact metadata."""

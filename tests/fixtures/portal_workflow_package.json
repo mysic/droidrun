@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "package_type": "portal_workflow_package",
+  "bundle_id": "daily-coins-v1-smoke",
+  "workflow": {
+    "workflow_id": "daily-coins",
+    "version": "1.0.0",
+    "name": "Daily coins sign in",
+    "app_package": "com.example.coins",
+    "supported_app_versions": ["1.2.0"],
+    "entry_state": "home",
+    "states": [
+      {
+        "id": "home",
+        "match_all": true,
+        "anchors": [
+          {
+            "kind": "target_present",
+            "request": {
+              "target_id": "daily_signin",
+              "minimum_confidence_bps": 8000,
+              "locator": {
+                "kind": "yolo",
+                "model": {
+                  "model_id": "model-a",
+                  "version": "1.0.0",
+                  "engine": "onnxruntime",
+                  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "label": "daily_signin",
+                "roi": null,
+                "require_unique": true
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "done",
+        "match_all": true,
+        "anchors": [
+          {
+            "kind": "target_absent",
+            "request": {
+              "target_id": "daily_signin",
+              "minimum_confidence_bps": 8000,
+              "locator": {
+                "kind": "yolo",
+                "model": {
+                  "model_id": "model-a",
+                  "version": "1.0.0",
+                  "engine": "onnxruntime",
+                  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "label": "daily_signin",
+                "roi": null,
+                "require_unique": true
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "tap-signin",
+        "from_state": "home",
+        "action": "TAP_TARGET",
+        "target": {
+          "target_id": "daily_signin",
+          "minimum_confidence_bps": 8000,
+          "locator": {
+            "kind": "yolo",
+            "model": {
+              "model_id": "model-a",
+              "version": "1.0.0",
+              "engine": "onnxruntime",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "label": "daily_signin",
+            "roi": null,
+            "require_unique": true
+          }
+        },
+        "success_state": "done",
+        "next_step_id": null,
+        "max_attempts": 1,
+        "retry_while_source_state_confirmed": false,
+        "timeout_ms": 10000,
+        "effect_wait_ms": 500
+      }
+    ],
+    "max_steps": 10,
+    "max_actions": 3,
+    "max_recoveries": 1,
+    "timeout_ms": 30000,
+    "recovery_rules": [],
+    "accepted_inputs": {}
+  },
+  "models": [
+    {
+      "model_id": "model-a",
+      "version": "1.0.0",
+      "engine": "onnxruntime",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "environment_requirements": {
+    "app_package": "com.example.coins",
+    "supported_app_versions": ["1.2.0"],
+    "min_aspect_ratio_ppm": 400000,
+    "max_aspect_ratio_ppm": 500000,
+    "min_android_sdk": 30,
+    "max_android_sdk": 35,
+    "required_device_conditions": ["arm64-v8a"]
+  },
+  "issued_at_ms": 1798600000000,
+  "expires_at_ms": 1893456000000,
+  "channel": "stable",
+  "rollout_percent": 100,
+  "payload_sha256": "f572870b423787647f474e267101a9ca4ac7db341261ed410ae049f56b6c87c5",
+  "key_id": "56475aa75463474c",
+  "signature": "xOjdNh2_8RsihnHYIr_F97qGMuLDrbzOPcSssuIdiX_fx-1a9EDTRIFLLurKked5TpCh1upCoZ8FdNI9fuk2BQ=="
+}

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tomllib
 
@@ -79,6 +80,35 @@ def model(app_versions: tuple[str, ...] = ("1.2.0", "1.2.1")) -> dict:
         "input_width": 416,
         "input_height": 416,
         "labels": ["home.enter_reward", "reward.claim"],
+    }
+
+
+def model_artifact(
+    *,
+    app_id: str = "com.example.coins",
+    version: str = "1.8.0",
+) -> dict:
+    bucket_id = "portrait_416x896"
+    return {
+        "app_id": app_id,
+        "aspect_bucket": bucket_id,
+        "model_id": f"{app_id}__{bucket_id}",
+        "version": version,
+        "runtime": "onnxruntime",
+        "uri": (
+            f"https://packages.example.test/models/{app_id}/"
+            f"{version}/model-package.zip"
+        ),
+        "sha256": "b" * 64,
+        "size_bytes": 3_000_000,
+        "input_width": 416,
+        "input_height": 896,
+        "package_format": "vision-zip-v1",
+        "compatibility": {
+            "platforms": ["android"],
+            "aspect_ratio_min_ppm": 455000,
+            "aspect_ratio_max_ppm": 473000,
+        },
     }
 
 
@@ -207,6 +237,86 @@ def test_model_package_metadata_accepts_supported_boundaries() -> None:
     )
 
 
+def test_dashboard_lists_only_canonical_model_artifacts(
+    service: ControlPlaneService,
+) -> None:
+    service.register_model(model())
+    service.register_model_artifact(model_artifact(version="1.8.0"))
+    service.register_model_artifact(model_artifact(version="1.9.0"))
+    service.register_model_artifact(
+        model_artifact(app_id="com.example.other", version="2.0.0")
+    )
+
+    snapshot = service.dashboard_snapshot()
+
+    assert [
+        (item["model_id"], item["version"], item["app_id"])
+        for item in snapshot["models"]
+    ] == [
+        ("com.example.coins__portrait_416x896", "1.8.0", "com.example.coins"),
+        ("com.example.coins__portrait_416x896", "1.9.0", "com.example.coins"),
+        ("com.example.other__portrait_416x896", "2.0.0", "com.example.other"),
+    ]
+    assert all("aspect_bucket" in item for item in snapshot["models"])
+
+
+def test_store_migrates_and_removes_the_legacy_models_table(tmp_path: Path) -> None:
+    database = tmp_path / "control.sqlite3"
+    legacy_model = model()
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            CREATE TABLE models (
+                model_id TEXT NOT NULL,
+                version TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (model_id, version)
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO models (model_id, version, payload, created_at) VALUES (?, ?, ?, ?)",
+            (
+                legacy_model["model_id"],
+                legacy_model["version"],
+                json.dumps(legacy_model),
+                "2026-12-26T00:00:00Z",
+            ),
+        )
+
+    store = ControlPlaneStore(database)
+    assert store.get_release_model("coins-detector", "m4") == legacy_model
+
+    # Initialization is idempotent after the old table has been removed.
+    ControlPlaneStore(database)
+    with sqlite3.connect(database) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert "models" not in tables
+    assert "legacy_workflow_models" in tables
+
+
+def test_fresh_store_does_not_create_the_legacy_models_table(tmp_path: Path) -> None:
+    database = tmp_path / "control.sqlite3"
+    ControlPlaneStore(database)
+
+    with sqlite3.connect(database) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+
+    assert "models" not in tables
+    assert "legacy_workflow_models" in tables
+
+
 def test_model_package_metadata_is_omitted_for_legacy_models() -> None:
     artifact = ModelArtifact.from_dict(model())
 
@@ -302,6 +412,58 @@ def test_default_service_reads_package_publisher_settings_from_project_root_yaml
 
     assert service.publisher.root == (tmp_path / "configured-public").resolve()
     assert service.publisher.public_base_url == "http://192.0.2.10:8080/droidrun/"
+
+
+def test_default_service_uses_signing_key_path_relative_to_project_yaml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key_path = tmp_path / "keys" / "test-signing-key.json"
+    key = SigningKey.load_or_create(key_path)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "control_plane:\n"
+        "  signing_key: keys/test-signing-key.json\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "droidrun.control_plane.configuration.default_user_config_path",
+        lambda: config_path,
+    )
+    monkeypatch.setenv("DROIDRUN_CONTROL_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("DROIDRUN_SIGNING_KEY", raising=False)
+
+    service = create_default_service()
+
+    assert service.signing_key.key_id == key.key_id
+    assert service.signing_key.public_key_bytes() == key.public_key_bytes()
+
+
+def test_signing_key_environment_override_takes_precedence_over_project_yaml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured_key_path = tmp_path / "configured-key.json"
+    configured_key = SigningKey.load_or_create(configured_key_path)
+    override_key_path = tmp_path / "override-key.json"
+    override_key = SigningKey.load_or_create(override_key_path)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "control_plane:\n"
+        "  signing_key: configured-key.json\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "droidrun.control_plane.configuration.default_user_config_path",
+        lambda: config_path,
+    )
+    monkeypatch.setenv("DROIDRUN_CONTROL_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("DROIDRUN_SIGNING_KEY", str(override_key_path))
+
+    service = create_default_service()
+
+    assert service.signing_key.key_id == override_key.key_id
+    assert service.signing_key.key_id != configured_key.key_id
 
 
 def test_control_plane_default_config_path_is_project_root() -> None:
@@ -701,11 +863,12 @@ def test_real_training_artifact_import_and_missing_model_sync(service: ControlPl
         896,
         [
             {
-                "appId": "current_app",
-                "modelId": "current_app__portrait_416x896",
-                "version": "1.0.0",
+                "appId": item["app_id"],
+                "modelId": item["model_id"],
+                "version": item["version"],
                 "engine": "onnxruntime",
             }
+            for item in imported
         ],
     )
     assert installed == {"bundles": []}

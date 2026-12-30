@@ -23,6 +23,7 @@ class ControlPlaneConfig:
     package_root: Path
     package_base_url: str
     training_artifacts_root: Path
+    signing_key_path: Path | None = None
 
 
 def load_control_plane_config(
@@ -87,8 +88,20 @@ def load_control_plane_config(
             candidate = path.parent / candidate
         training_artifacts_root = candidate.resolve()
 
+    raw_signing_key: Any = section.get("signing_key")
+    if raw_signing_key is None:
+        signing_key_path = None
+    else:
+        if not isinstance(raw_signing_key, str) or not raw_signing_key.strip():
+            raise ValueError("control_plane.signing_key must be a non-empty path")
+        candidate = Path(raw_signing_key).expanduser()
+        if not candidate.is_absolute():
+            candidate = path.parent / candidate
+        signing_key_path = candidate.resolve()
+
     return ControlPlaneConfig(
         package_root=package_root,
         package_base_url=raw_base_url.strip(),
         training_artifacts_root=training_artifacts_root,
+        signing_key_path=signing_key_path,
     )

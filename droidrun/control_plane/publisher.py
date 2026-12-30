@@ -52,6 +52,9 @@ class StaticHttpsPackagePublisher:
     def model_bundle_url_for(self, bundle_id: str) -> str:
         return urljoin(self.public_base_url, f"model-bundles/{bundle_id}.json")
 
+    def workflow_package_url_for(self, bundle_id: str) -> str:
+        return urljoin(self.public_base_url, f"workflow-packages/{bundle_id}.json")
+
     def publish_model_zip(self, model_id: str, version: str, source: Path) -> str:
         destination = self.root / "models" / model_id / version / "model-package.zip"
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +123,43 @@ class StaticHttpsPackagePublisher:
         finally:
             temporary_path.unlink(missing_ok=True)
         return self.model_bundle_url_for(bundle_id)
+
+    def publish_workflow_package(self, bundle_id: str, document: Mapping[str, Any]) -> str:
+        destination = self.root / "workflow-packages" / f"{bundle_id}.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            try:
+                existing = json.loads(destination.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                raise FileExistsError("published workflow package is unreadable") from error
+            if existing != dict(document):
+                raise FileExistsError(
+                    "workflow package is immutable and already exists with different content"
+                )
+            return self.workflow_package_url_for(bundle_id)
+
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.",
+            dir=destination.parent,
+        )
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                json.dump(document, output, ensure_ascii=False, indent=2, sort_keys=True)
+                output.write("\n")
+                output.flush()
+                os.fsync(output.fileno())
+            try:
+                os.link(temporary_path, destination)
+            except FileExistsError:
+                existing = json.loads(destination.read_text(encoding="utf-8"))
+                if existing != dict(document):
+                    raise FileExistsError(
+                        "workflow package is immutable and already exists with different content"
+                    ) from None
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        return self.workflow_package_url_for(bundle_id)
 
     def publish(self, bundle_id: str, document: Mapping[str, Any]) -> str:
         destination = self.root / "releases" / f"{bundle_id}.json"

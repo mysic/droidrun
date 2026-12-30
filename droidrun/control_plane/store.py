@@ -57,7 +57,7 @@ class ControlPlaneStore:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (workflow_id, version)
                 );
-                CREATE TABLE IF NOT EXISTS models (
+                CREATE TABLE IF NOT EXISTS legacy_workflow_models (
                     model_id TEXT NOT NULL,
                     version TEXT NOT NULL,
                     payload TEXT NOT NULL,
@@ -91,6 +91,18 @@ class ControlPlaneStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_releases_created
                     ON releases(created_at DESC);
+                CREATE TABLE IF NOT EXISTS portal_workflow_packages (
+                    bundle_id TEXT PRIMARY KEY,
+                    workflow_id TEXT NOT NULL,
+                    workflow_version TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    rollout_percent INTEGER NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_portal_workflow_packages_created
+                    ON portal_workflow_packages(created_at DESC);
                 CREATE TABLE IF NOT EXISTS results (
                     event_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
@@ -124,6 +136,51 @@ class ControlPlaneStore:
                     ON audit(occurred_at DESC);
                 """
             )
+            self._migrate_legacy_workflow_models(connection)
+
+    @staticmethod
+    def _migrate_legacy_workflow_models(connection: sqlite3.Connection) -> None:
+        """Move old workflow-release models out of the generic catalog table."""
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if "models" not in tables:
+            return
+
+        for row in connection.execute(
+            "SELECT model_id, version, payload, created_at FROM models"
+        ).fetchall():
+            existing = connection.execute(
+                """
+                SELECT payload
+                FROM legacy_workflow_models
+                WHERE model_id = ? AND version = ?
+                """,
+                (row["model_id"], row["version"]),
+            ).fetchone()
+            if existing is not None:
+                if json.loads(existing["payload"]) != json.loads(row["payload"]):
+                    raise ConflictError(
+                        "legacy workflow model already exists with different content"
+                    )
+                continue
+            connection.execute(
+                """
+                INSERT INTO legacy_workflow_models
+                    (model_id, version, payload, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    row["model_id"],
+                    row["version"],
+                    row["payload"],
+                    row["created_at"],
+                ),
+            )
+        connection.execute("DROP TABLE models")
 
     @staticmethod
     def _insert_immutable(
@@ -183,12 +240,12 @@ class ControlPlaneStore:
             ).fetchone()
         return json.loads(row["payload"]) if row is not None else None
 
-    def save_model(self, payload: Mapping[str, Any]) -> bool:
+    def save_release_model(self, payload: Mapping[str, Any]) -> bool:
         serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         with self._transaction() as connection:
             return self._insert_immutable(
                 connection,
-                "models",
+                "legacy_workflow_models",
                 ("model_id", "version"),
                 (
                     payload["model_id"],
@@ -200,17 +257,23 @@ class ControlPlaneStore:
                 payload,
             )
 
-    def list_models(self) -> list[dict[str, Any]]:
+    def list_release_models(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT payload FROM models ORDER BY model_id, version"
+                "SELECT payload FROM legacy_workflow_models ORDER BY model_id, version"
             ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
-    def get_model(self, model_id: str, version: str) -> dict[str, Any] | None:
+    def get_release_model(
+        self, model_id: str, version: str
+    ) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT payload FROM models WHERE model_id = ? AND version = ?",
+                """
+                SELECT payload
+                FROM legacy_workflow_models
+                WHERE model_id = ? AND version = ?
+                """,
                 (model_id, version),
             ).fetchone()
         return json.loads(row["payload"]) if row is not None else None
@@ -357,6 +420,53 @@ class ControlPlaneStore:
                 (bundle_id,),
             ).fetchone()
         return json.loads(row["payload"]) if row is not None else None
+
+    def save_portal_workflow_package(self, document: Mapping[str, Any]) -> bool:
+        serialized = json.dumps(document, ensure_ascii=False, sort_keys=True)
+        workflow = document["workflow"]
+        with self._transaction() as connection:
+            return self._insert_immutable(
+                connection,
+                "portal_workflow_packages",
+                ("bundle_id",),
+                (
+                    document["bundle_id"],
+                    workflow["workflow_id"],
+                    workflow["version"],
+                    document["channel"],
+                    document["rollout_percent"],
+                    document["payload_sha256"],
+                    serialized,
+                    format_timestamp(utc_now()),
+                ),
+                (
+                    "bundle_id",
+                    "workflow_id",
+                    "workflow_version",
+                    "channel",
+                    "rollout_percent",
+                    "payload_sha256",
+                    "payload",
+                    "created_at",
+                ),
+                document,
+            )
+
+    def get_portal_workflow_package(self, bundle_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM portal_workflow_packages WHERE bundle_id = ?",
+                (bundle_id,),
+            ).fetchone()
+        return json.loads(row["payload"]) if row is not None else None
+
+    def list_portal_workflow_packages(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT payload FROM portal_workflow_packages ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
 
     def save_results(self, reports: list[Mapping[str, Any]]) -> int:
         inserted = 0
