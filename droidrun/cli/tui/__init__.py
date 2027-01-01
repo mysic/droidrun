@@ -1,7 +1,6 @@
 """Droidrun backend control-plane terminal interface."""
 
 import logging
-import os
 
 logger = logging.getLogger("droidrun")
 
@@ -26,7 +25,10 @@ def run_tui():
             service.publisher.public_base_url,
         )
         if package_server is not None:
-            def sync_callback(width: int, height: int, models: list[dict[str, object]]) -> dict[str, object]:
+
+            def sync_callback(
+                width: int, height: int, models: list[dict[str, object]]
+            ) -> dict[str, object]:
                 if service.training_artifacts_root is not None:
                     service.import_training_artifacts(service.training_artifacts_root)
                 return service.sync_model_bundles(width, height, models)
@@ -40,7 +42,11 @@ def run_tui():
                     else None
                 ),
             )
-            package_server.sync_token = os.environ.get("DROIDRUN_CONTROL_SYNC_TOKEN")
+            package_server.sync_authorizer = service.authenticate_device_sync_token
+            package_server.enroll_callback = lambda device_id: service.enroll_device_sync_token(
+                device_id,
+                actor="portal-enrollment",
+            )
         if package_server is not None:
             try:
                 package_server.start()

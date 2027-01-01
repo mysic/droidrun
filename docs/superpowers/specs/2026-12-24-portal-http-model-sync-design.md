@@ -341,6 +341,8 @@ Portal 不得把同步响应中的 URL、摘要或安装动作直接当作可信
 
 #### 4.1.4 认证
 
+> 2027-01-01 更新：正式 Portal 同步已按 `2027-01-01-portal-control-sync-design.md` 的 4.1 节改用按设备首次注册和独立 Token。当前正式组合根不再读取 `DROIDRUN_CONTROL_SYNC_TOKEN`；以下预共享 Token 仅保留为初版纯模型 `/sync` 的兼容说明，不得用于新 Portal 注册或回退认证。
+
 - 同步 `POST` 与 `HEAD` 复用现有请求头：
   - `Authorization: Bearer <reverseConnectionToken>`；
   - `X-Device-ID`；

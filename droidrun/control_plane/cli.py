@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
 
 import click
@@ -78,8 +78,7 @@ def workflow_register(json_file: str, actor: str) -> None:
     except (KeyError, TypeError, ValueError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(
-        f"Registered workflow {workflow.workflow_id}@{workflow.version} "
-        f"for {workflow.app_id}"
+        f"Registered workflow {workflow.workflow_id}@{workflow.version} for {workflow.app_id}"
     )
 
 
@@ -129,9 +128,25 @@ def workflow_package_select(bundle_id: str, actor: str) -> None:
         raise click.ClickException(str(error)) from error
     workflow = selected["workflow"]
     click.echo(
-        f"Selected workflow package {bundle_id} for "
-        f"{workflow['workflow_id']}@{workflow['version']}"
+        f"Selected workflow package {bundle_id} for {workflow['workflow_id']}@{workflow['version']}"
     )
+
+
+@cli.group("device-sync")
+def device_sync_group() -> None:
+    """Revoke per-device synchronization credentials when recovery is required."""
+
+
+@device_sync_group.command("revoke")
+@click.argument("device_id")
+@click.option("--actor", default="operator", show_default=True)
+def device_sync_revoke(device_id: str, actor: str) -> None:
+    """Revoke one Portal device without affecting other devices."""
+    try:
+        create_default_service().revoke_device_sync_token(device_id, actor=actor)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"Revoked synchronization credential for {device_id}")
 
 
 @cli.group("model")
@@ -148,10 +163,7 @@ def model_register(json_file: str, actor: str) -> None:
         model = create_default_service().register_model(document, actor=actor)
     except (KeyError, TypeError, ValueError) as error:
         raise click.ClickException(str(error)) from error
-    click.echo(
-        f"Registered model {model.model_id}@{model.version} "
-        f"sha256={model.sha256[:12]}…"
-    )
+    click.echo(f"Registered model {model.model_id}@{model.version} sha256={model.sha256[:12]}…")
 
 
 @cli.group("release")

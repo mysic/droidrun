@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import hmac
 import json
+import logging
 import mimetypes
 import re
 import socket
@@ -76,7 +76,8 @@ class PackageFileServer:
         port: int | None = None,
         sync_callback: object | None = None,
         sync_dispatcher: PortalSyncDispatcher | None = None,
-        sync_token: str | None = None,
+        enroll_callback: object | None = None,
+        sync_authorizer: object | None = None,
         max_sync_request_bytes: int = 1024 * 1024,
     ) -> None:
         binding = package_http_binding(package_base_url)
@@ -93,7 +94,8 @@ class PackageFileServer:
         self.path_prefix = binding.path_prefix
         self.sync_callback = sync_callback
         self.sync_dispatcher = sync_dispatcher
-        self.sync_token = sync_token
+        self.enroll_callback = enroll_callback
+        self.sync_authorizer = sync_authorizer
         if max_sync_request_bytes <= 0:
             raise ValueError("max_sync_request_bytes must be positive")
         self.max_sync_request_bytes = max_sync_request_bytes
@@ -166,7 +168,23 @@ class PackageFileServer:
             decoded_path = unquote(target_path, errors="strict")
         except UnicodeDecodeError:
             return False
-        return decoded_path == self.path_prefix + "/sync" if self.path_prefix else decoded_path == "/sync"
+        return (
+            decoded_path == self.path_prefix + "/sync"
+            if self.path_prefix
+            else decoded_path == "/sync"
+        )
+
+    def is_enroll_path(self, request_target: str) -> bool:
+        target_path = urlsplit(request_target).path
+        try:
+            decoded_path = unquote(target_path, errors="strict")
+        except UnicodeDecodeError:
+            return False
+        return (
+            decoded_path == self.path_prefix + "/enroll"
+            if self.path_prefix
+            else decoded_path == "/enroll"
+        )
 
     def resolve_file(self, request_target: str) -> Path | None:
         """Resolve a request path to a regular public file under ``root``."""
@@ -236,13 +254,99 @@ class _PackageRequestHandler(BaseHTTPRequestHandler):
         self._serve_file(send_body=False)
 
     def do_POST(self) -> None:
+        if self.package_file_server.is_enroll_path(self.path):
+            self._handle_enroll_post()
+            return
         if not self.package_file_server.is_sync_path(self.path):
             self._send_json_error(HTTPStatus.NOT_FOUND, "not_found", "not found")
             return
         self._handle_sync_post()
 
+    def _handle_enroll_post(self) -> None:
+        content_type = self.headers.get("Content-Type", "")
+        media_type, _, parameters = content_type.partition(";")
+        charset = None
+        for parameter in parameters.split(";"):
+            key, separator, value = parameter.strip().partition("=")
+            if separator and key.strip().lower() == "charset":
+                charset = value.strip().strip('"').lower()
+        if media_type.strip().lower() != "application/json" or charset not in {None, "utf-8"}:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        if self.headers.get("Transfer-Encoding") is not None:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length) if raw_length is not None else -1
+        except ValueError:
+            length = -1
+        if length <= 0 or length > self.package_file_server.max_sync_request_bytes:
+            status = (
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                if length > self.package_file_server.max_sync_request_bytes
+                else HTTPStatus.BAD_REQUEST
+            )
+            self._send_json_error(
+                status,
+                "payload_too_large"
+                if status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                else "invalid_request",
+                "invalid request",
+            )
+            return
+        try:
+            document = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        if not isinstance(document, dict):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        device_id = document.get("deviceId")
+        header_device_id = self.headers.get("X-Device-ID", "").strip()
+        if (
+            not isinstance(device_id, str)
+            or not device_id.strip()
+            or not hmac.compare_digest(header_device_id, device_id.strip())
+        ):
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        callback = self.package_file_server.enroll_callback
+        if callback is None:
+            self._send_json_error(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "enrollment_unavailable",
+                "enrollment unavailable",
+            )
+            return
+        try:
+            credential = callback(device_id.strip())
+        except ValueError:
+            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        except Exception:
+            logger.exception("Device enrollment failed")
+            self._send_json_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal error",
+            )
+            return
+        if credential is None:
+            self._send_json_error(
+                HTTPStatus.CONFLICT,
+                "device_already_enrolled",
+                "device is already enrolled",
+            )
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"deviceId": credential["device_id"], "token": credential["token"]},
+        )
+
     def _handle_sync_head(self) -> None:
-        if not self._sync_authorized():
+        if not self._sync_authorized(self.headers.get("X-Device-ID", "").strip()):
             self._send_json_error(HTTPStatus.UNAUTHORIZED, "unauthorized", "unauthorized")
             return
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -250,7 +354,7 @@ class _PackageRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _handle_sync_post(self) -> None:
-        if not self._sync_authorized():
+        if not self._sync_authorized(self.headers.get("X-Device-ID", "").strip()):
             self._send_json_error(HTTPStatus.UNAUTHORIZED, "unauthorized", "unauthorized")
             return
         content_type = self.headers.get("Content-Type", "")
@@ -276,7 +380,9 @@ class _PackageRequestHandler(BaseHTTPRequestHandler):
             self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
             return
         if content_length <= 0:
-            self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "request body is required")
+            self._send_json_error(
+                HTTPStatus.BAD_REQUEST, "invalid_request", "request body is required"
+            )
             return
         if content_length > self.package_file_server.max_sync_request_bytes:
             self._send_json_error(
@@ -356,29 +462,38 @@ class _PackageRequestHandler(BaseHTTPRequestHandler):
             return
         callback = self.package_file_server.sync_callback
         if callback is None:
-            self._send_json_error(HTTPStatus.SERVICE_UNAVAILABLE, "sync_unavailable", "sync unavailable")
+            self._send_json_error(
+                HTTPStatus.SERVICE_UNAVAILABLE, "sync_unavailable", "sync unavailable"
+            )
             return
         try:
             result = callback(width, height, models)
         except SyncUnavailableError:
             logger.exception("Model sync state is unavailable")
-            self._send_json_error(HTTPStatus.SERVICE_UNAVAILABLE, "sync_unavailable", "sync unavailable")
+            self._send_json_error(
+                HTTPStatus.SERVICE_UNAVAILABLE, "sync_unavailable", "sync unavailable"
+            )
             return
         except Exception:
             logger.exception("Model sync callback failed")
-            self._send_json_error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal_error", "internal error")
+            self._send_json_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR, "internal_error", "internal error"
+            )
             return
         self._send_json(HTTPStatus.OK, result)
 
-    def _sync_authorized(self) -> bool:
-        expected = self.package_file_server.sync_token
-        if not expected:
-            return False
+    def _sync_authorized(self, device_id: str = "") -> bool:
         authorization = self.headers.get("Authorization", "")
-        return hmac.compare_digest(
-            authorization.encode("utf-8", errors="surrogateescape"),
-            f"Bearer {expected}".encode("utf-8", errors="surrogateescape"),
-        )
+        prefix = "Bearer "
+        if not authorization.startswith(prefix) or not device_id:
+            return False
+        token = authorization[len(prefix) :]
+        if not token:
+            return False
+        authorizer = self.package_file_server.sync_authorizer
+        if authorizer is None:
+            return False
+        return bool(authorizer(device_id, token))  # type: ignore[operator]
 
     def _send_json(self, status: HTTPStatus, document: dict[str, object]) -> None:
         body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

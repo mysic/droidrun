@@ -67,7 +67,7 @@ def test_publish_does_not_select_and_explicit_selection_is_current(
     }
 
 
-def test_selecting_new_version_replaces_current_and_installed_identity_is_skipped(
+def test_selecting_new_version_replaces_current_and_reconciles_installed_identity(
     tmp_path: Path,
 ) -> None:
     service = _service(tmp_path)
@@ -82,12 +82,9 @@ def test_selecting_new_version_replaces_current_and_installed_identity_is_skippe
     current = service.sync_portal_workflows([])["workflows"]
     assert [item["bundleId"] for item in current] == ["coins-v2"]
     assert current[0]["url"] == second["package_url"]
-    assert (
-        service.sync_portal_workflows(
-            [{"workflowId": "daily-coins", "version": "2.0.0", "bundleId": "coins-v2"}]
-        )["workflows"]
-        == []
-    )
+    installed = [{"workflowId": "daily-coins", "version": "2.0.0", "bundleId": "coins-v2"}]
+    reconciliation = service.sync_portal_workflows(installed)["workflows"]
+    assert [item["bundleId"] for item in reconciliation] == ["coins-v2"]
     # Selecting an older published package is an explicit rollback.
     service.select_portal_workflow_package("coins-v1")
     assert service.sync_portal_workflows([])["workflows"][0]["bundleId"] == "coins-v1"

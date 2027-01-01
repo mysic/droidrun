@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from decimal import Decimal
 import hashlib
+import hmac
 import json
 import logging
 import os
-from pathlib import Path
-from pathlib import PurePosixPath
+import secrets
 import sqlite3
 import zipfile
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
+from droidrun.control_plane.configuration import load_control_plane_config
 from droidrun.control_plane.exceptions import (
     ControlledProposalValidator,
     ExceptionCaseFactory,
     FallbackProposal,
     ProposalDecision,
 )
-from droidrun.control_plane.configuration import load_control_plane_config
 from droidrun.control_plane.models import (
     ActionResultReport,
     AspectBucket,
@@ -31,13 +32,13 @@ from droidrun.control_plane.models import (
     ModelBundleEntry,
     ModelCompatibility,
     ReleaseStatus,
-    parse_semver,
-    semver_key,
     WorkflowDefinition,
     WorkflowRelease,
     format_timestamp,
+    parse_semver,
     require_identifier,
     require_text,
+    semver_key,
     utc_now,
 )
 from droidrun.control_plane.publisher import StaticHttpsPackagePublisher
@@ -49,12 +50,11 @@ from droidrun.control_plane.signing import (
     release_payload,
     verify_release_document,
 )
+from droidrun.control_plane.store import ConflictError, ControlPlaneStore
 from droidrun.control_plane.workflow_packages import (
     sign_portal_workflow_package,
     verify_portal_workflow_package,
 )
-from droidrun.control_plane.store import ConflictError, ControlPlaneStore
-
 
 logger = logging.getLogger("droidrun")
 _SUPPORTED_RUNTIMES = frozenset({"litert", "onnxruntime", "ncnn"})
@@ -174,7 +174,11 @@ class ControlPlaneService:
         self.store = store
         self.signing_key = signing_key
         self.publisher = publisher
-        self.training_artifacts_root = Path(training_artifacts_root).expanduser().resolve() if training_artifacts_root is not None else None
+        self.training_artifacts_root = (
+            Path(training_artifacts_root).expanduser().resolve()
+            if training_artifacts_root is not None
+            else None
+        )
         self.proposal_validator = proposal_validator or ControlledProposalValidator()
 
     def register_workflow(
@@ -266,10 +270,8 @@ class ControlPlaneService:
             if (
                 entry.input_width != bucket.input_width
                 or entry.input_height != bucket.input_height
-                or entry.compatibility.aspect_ratio_min_ppm
-                != bucket.aspect_ratio_min_ppm
-                or entry.compatibility.aspect_ratio_max_ppm
-                != bucket.aspect_ratio_max_ppm
+                or entry.compatibility.aspect_ratio_min_ppm != bucket.aspect_ratio_min_ppm
+                or entry.compatibility.aspect_ratio_max_ppm != bucket.aspect_ratio_max_ppm
             ):
                 raise ValueError(
                     f"artifact {entry.app_id}@{entry.version} does not match "
@@ -372,7 +374,9 @@ class ControlPlaneService:
             ]
         }
 
-    def import_training_artifacts(self, training_artifacts_root: str | Path) -> list[dict[str, Any]]:
+    def import_training_artifacts(
+        self, training_artifacts_root: str | Path
+    ) -> list[dict[str, Any]]:
         root = Path(training_artifacts_root).expanduser().resolve()
         if not root.is_dir():
             return []
@@ -392,12 +396,14 @@ class ControlPlaneService:
                 artifact = _validated_model_artifact(artifact)
                 self.store.save_model_artifact(artifact)
                 bundle = self.rebuild_model_bundle(aspect_bucket)
-                imported.append({
-                    "app_id": app_id,
-                    "model_id": model_id,
-                    "version": version,
-                    "bundle_id": bundle["bundle_id"] if bundle is not None else None,
-                })
+                imported.append(
+                    {
+                        "app_id": app_id,
+                        "model_id": model_id,
+                        "version": version,
+                        "bundle_id": bundle["bundle_id"] if bundle is not None else None,
+                    }
+                )
             except (
                 OSError,
                 json.JSONDecodeError,
@@ -500,9 +506,15 @@ class ControlPlaneService:
         if isinstance(training, Mapping):
             report_width = training.get("inputs", training.get("width"))
             report_height = training.get("height")
-            if report_width is not None and _positive_int(report_width, "training.inputs") != input_width:
+            if (
+                report_width is not None
+                and _positive_int(report_width, "training.inputs") != input_width
+            ):
                 raise ValueError("training report input width disagrees with manifest")
-            if report_height is not None and _positive_int(report_height, "training.height") != input_height:
+            if (
+                report_height is not None
+                and _positive_int(report_height, "training.height") != input_height
+            ):
                 raise ValueError("training report input height disagrees with manifest")
             report_bucket_id = training.get("aspectBucketId", training.get("bucket_id"))
             if report_bucket_id is not None and report_bucket_id != bucket_id:
@@ -603,9 +615,7 @@ class ControlPlaneService:
         if len({(model.model_id, model.version) for model in models}) != len(models):
             raise ValueError("a release bundle must not contain duplicate model versions")
 
-        release_id = bundle_id or (
-            f"{workflow.workflow_id}-{workflow.version}-{uuid4().hex[:8]}"
-        )
+        release_id = bundle_id or (f"{workflow.workflow_id}-{workflow.version}-{uuid4().hex[:8]}")
         require_identifier(release_id, "bundle_id")
         if self.store.get_release(release_id) is not None:
             raise ValueError(f"release {release_id} already exists and is immutable")
@@ -670,9 +680,7 @@ class ControlPlaneService:
         bundle_id = document["bundle_id"]
         existing = self.store.get_portal_workflow_package(bundle_id)
         if existing is not None and existing != document:
-            raise ValueError(
-                f"portal workflow package {bundle_id} already exists and is immutable"
-            )
+            raise ValueError(f"portal workflow package {bundle_id} already exists and is immutable")
         package_url = self.publisher.publish_workflow_package(bundle_id, document)
         self.store.save_portal_workflow_package(document)
         self.store.append_audit(
@@ -682,8 +690,7 @@ class ControlPlaneService:
             bundle_id,
             {
                 "workflow": (
-                    f"{document['workflow']['workflow_id']}@"
-                    f"{document['workflow']['version']}"
+                    f"{document['workflow']['workflow_id']}@{document['workflow']['version']}"
                 ),
                 "channel": document["channel"],
                 "rollout_percent": document["rollout_percent"],
@@ -734,8 +741,7 @@ class ControlPlaneService:
         self,
         installed_workflows: Iterable[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        """Return explicitly selected packages whose exact identity is not installed."""
-        installed: set[tuple[str, str, str]] = set()
+        """Return the complete desired workflow set for Portal-local reconciliation."""
         for item in installed_workflows:
             if not isinstance(item, Mapping):
                 raise ValueError("installed workflow entries must be objects")
@@ -745,7 +751,6 @@ class ControlPlaneService:
             )
             if any(not value for value in identity):
                 raise ValueError("installed workflow identity is incomplete")
-            installed.add(identity)
         try:
             current = self.store.list_current_portal_workflow_packages()
         except sqlite3.Error as error:
@@ -756,8 +761,6 @@ class ControlPlaneService:
                 raise SyncUnavailableError("current workflow package failed verification")
             workflow = document["workflow"]
             bundle_id = document["bundle_id"]
-            if (bundle_id, workflow["workflow_id"], workflow["version"]) in installed:
-                continue
             workflows.append(
                 {
                     "bundleId": bundle_id,
@@ -768,6 +771,58 @@ class ControlPlaneService:
                 }
             )
         return {"workflows": workflows}
+
+    def enroll_device_sync_token(
+        self,
+        device_id: str,
+        *,
+        actor: str = "operator",
+    ) -> dict[str, str] | None:
+        """Enroll one previously unknown device; an existing identity is never rotated here."""
+        normalized = device_id.strip()
+        if not normalized or len(normalized) > 256 or any(ord(ch) < 32 for ch in normalized):
+            raise ValueError("device_id is invalid")
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if not self.store.enroll_device_sync_token(normalized, digest):
+            return None
+        self.store.append_audit(
+            "device_sync_token.enrolled",
+            actor,
+            "device",
+            normalized,
+            {},
+        )
+        return {"device_id": normalized, "token": token}
+
+    def authenticate_device_sync_token(self, device_id: str, token: str) -> bool:
+        if not device_id or not token:
+            return False
+        try:
+            expected = self.store.get_device_sync_token_digest(device_id)
+        except sqlite3.Error:
+            return False
+        if expected is None:
+            return False
+        actual = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(actual, expected)
+
+    def revoke_device_sync_token(
+        self,
+        device_id: str,
+        *,
+        actor: str = "operator",
+    ) -> None:
+        normalized = device_id.strip()
+        if not normalized or not self.store.revoke_device_sync_token(normalized):
+            raise ValueError(f"sync credential for device {device_id} does not exist")
+        self.store.append_audit(
+            "device_sync_token.revoked",
+            actor,
+            "device",
+            normalized,
+            {},
+        )
 
     def change_release_status(
         self,

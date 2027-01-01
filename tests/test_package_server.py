@@ -38,6 +38,15 @@ def request(
         connection.close()
 
 
+def _device_authorizer(
+    token: str = "sync-secret",
+    device_id: str = "device-1",
+) -> object:
+    return lambda supplied_device, supplied_token: (
+        supplied_device == device_id and supplied_token == token
+    )
+
+
 def test_http_binding_uses_base_url_host_port_and_path_prefix() -> None:
     binding = package_http_binding("http://127.0.0.1:8080/custom/models/")
 
@@ -177,7 +186,9 @@ def test_package_server_does_not_follow_symlinks_outside_root(tmp_path: Path) ->
 def test_sync_post_returns_zero_or_one_bundle_and_head_has_no_side_effect(tmp_path: Path) -> None:
     calls = []
 
-    def sync_callback(width: int, height: int, models: list[dict[str, object]]) -> dict[str, object]:
+    def sync_callback(
+        width: int, height: int, models: list[dict[str, object]]
+    ) -> dict[str, object]:
         calls.append((width, height, models))
         if len(models) == 0:
             return {"bundles": []}
@@ -196,7 +207,7 @@ def test_sync_post_returns_zero_or_one_bundle_and_head_has_no_side_effect(tmp_pa
         host="127.0.0.1",
         port=0,
         sync_callback=sync_callback,
-        sync_token="sync-secret",
+        sync_authorizer=_device_authorizer(),
     )
     server.start()
     try:
@@ -219,7 +230,10 @@ def test_sync_post_returns_zero_or_one_bundle_and_head_has_no_side_effect(tmp_pa
             server.port,
             "HEAD",
             "/models/sync",
-            headers={"Authorization": "Bearer sync-secret"},
+            headers={
+                "Authorization": "Bearer sync-secret",
+                "X-Device-ID": "device-1",
+            },
         )
         assert status == 204
         assert body == b""
@@ -266,7 +280,7 @@ def test_versioned_sync_dispatches_multiple_sections_and_isolates_unavailable_se
         host="127.0.0.1",
         port=0,
         sync_dispatcher=dispatcher,
-        sync_token="sync-secret",
+        sync_authorizer=_device_authorizer(),
     )
     server.start()
     try:
@@ -310,7 +324,9 @@ def test_versioned_sync_dispatches_multiple_sections_and_isolates_unavailable_se
 
 
 def _sync_server(tmp_path: Path, calls: list[object], **kwargs: object) -> PackageFileServer:
-    def sync_callback(width: int, height: int, models: list[dict[str, object]]) -> dict[str, object]:
+    def sync_callback(
+        width: int, height: int, models: list[dict[str, object]]
+    ) -> dict[str, object]:
         calls.append((width, height, models))
         return {"bundles": []}
 
@@ -320,14 +336,14 @@ def _sync_server(tmp_path: Path, calls: list[object], **kwargs: object) -> Packa
         host="127.0.0.1",
         port=0,
         sync_callback=sync_callback,
-        sync_token="sync-secret",
+        sync_authorizer=_device_authorizer(),
         **kwargs,
     )
     server.start()
     return server
 
 
-def test_sync_requires_constant_time_token_device_id_and_json_content_type(tmp_path: Path) -> None:
+def test_sync_requires_device_bound_token_device_id_and_json_content_type(tmp_path: Path) -> None:
     calls: list[object] = []
     server = _sync_server(tmp_path, calls)
     valid_body = {
@@ -344,7 +360,7 @@ def test_sync_requires_constant_time_token_device_id_and_json_content_type(tmp_p
         cases = [
             ({**base_headers, "Authorization": "Bearer wrong"}, valid_body, 401),
             ({**base_headers, "Authorization": "Basic abc"}, valid_body, 401),
-            ({k: v for k, v in base_headers.items() if k != "X-Device-ID"}, valid_body, 400),
+            ({k: v for k, v in base_headers.items() if k != "X-Device-ID"}, valid_body, 401),
             (base_headers, {**valid_body, "deviceId": "other"}, 400),
             ({**base_headers, "Content-Type": "text/plain"}, valid_body, 400),
             (base_headers, {**valid_body, "models": [{"appId": 4}]}, 400),
@@ -402,5 +418,74 @@ def test_package_server_root_url_maps_directly_to_package_root(tmp_path: Path) -
 
         assert status == 200
         assert body == b"model"
+    finally:
+        server.stop()
+
+
+def test_device_sync_authorizer_binds_token_to_header_device_id(tmp_path: Path) -> None:
+    server = PackageFileServer(
+        tmp_path,
+        "http://127.0.0.1/models",
+        host="127.0.0.1",
+        port=0,
+        sync_authorizer=lambda device_id, token: device_id == "device-1" and token == "token-1",
+    )
+    server.start()
+    try:
+        status, _, _ = request(
+            server.port,
+            "HEAD",
+            "/models/sync",
+            headers={"Authorization": "Bearer token-1", "X-Device-ID": "device-1"},
+        )
+        assert status == 204
+
+        wrong_device, _, _ = request(
+            server.port,
+            "HEAD",
+            "/models/sync",
+            headers={"Authorization": "Bearer token-1", "X-Device-ID": "device-2"},
+        )
+        missing_device, _, _ = request(
+            server.port,
+            "HEAD",
+            "/models/sync",
+            headers={"Authorization": "Bearer token-1"},
+        )
+        assert wrong_device == 401
+        assert missing_device == 401
+    finally:
+        server.stop()
+
+
+def test_sync_fails_closed_when_no_device_authorizer_is_configured(tmp_path: Path) -> None:
+    server = PackageFileServer(
+        tmp_path,
+        "http://127.0.0.1/models",
+        host="127.0.0.1",
+        port=0,
+    )
+    server.start()
+    try:
+        headers = {
+            "Authorization": "Bearer any-token",
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Device-ID": "device-1",
+        }
+        head_status, _, _ = request(
+            server.port,
+            "HEAD",
+            "/models/sync",
+            headers=headers,
+        )
+        post_status, _, _ = request(
+            server.port,
+            "POST",
+            "/models/sync",
+            headers=headers,
+            body='{"deviceId":"device-1","resolution":{"width":1,"height":1},"models":[]}',
+        )
+        assert head_status == 401
+        assert post_status == 401
     finally:
         server.stop()

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 from droidrun.control_plane.models import (
@@ -110,6 +110,11 @@ class ControlPlaneStore:
                     FOREIGN KEY(bundle_id)
                         REFERENCES portal_workflow_packages(bundle_id)
                 );
+                CREATE TABLE IF NOT EXISTS device_sync_credentials (
+                    device_id TEXT PRIMARY KEY,
+                    token_sha256 TEXT NOT NULL,
+                    issued_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS results (
                     event_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
@@ -150,9 +155,7 @@ class ControlPlaneStore:
         """Move old workflow-release models out of the generic catalog table."""
         tables = {
             row["name"]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         if "models" not in tables:
             return
@@ -271,9 +274,7 @@ class ControlPlaneStore:
             ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
-    def get_release_model(
-        self, model_id: str, version: str
-    ) -> dict[str, Any] | None:
+    def get_release_model(self, model_id: str, version: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -314,7 +315,7 @@ class ControlPlaneStore:
                     "SELECT payload FROM model_artifacts WHERE aspect_bucket = ? ORDER BY app_id, version",
                     (aspect_bucket,),
                 ).fetchall()
-        return [json.loads(row["payload"] ) for row in rows]
+        return [json.loads(row["payload"]) for row in rows]
 
     def save_model_bundle(self, payload: Mapping[str, Any]) -> bool:
         serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -339,7 +340,7 @@ class ControlPlaneStore:
                 "SELECT payload FROM model_bundles WHERE bundle_id = ?",
                 (bundle_id,),
             ).fetchone()
-        return json.loads(row["payload"] ) if row is not None else None
+        return json.loads(row["payload"]) if row is not None else None
 
     def set_current_model_bundle(self, aspect_bucket: str, bundle_id: str) -> None:
         with self._transaction() as connection:
@@ -365,7 +366,7 @@ class ControlPlaneStore:
             rows = connection.execute(
                 "SELECT payload FROM model_bundles ORDER BY aspect_bucket, bundle_id"
             ).fetchall()
-        return [json.loads(row["payload"] ) for row in rows]
+        return [json.loads(row["payload"]) for row in rows]
 
     def list_current_model_bundles(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
@@ -508,6 +509,34 @@ class ControlPlaneStore:
                 """
             ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
+
+    def enroll_device_sync_token(self, device_id: str, token_sha256: str) -> bool:
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO device_sync_credentials
+                    (device_id, token_sha256, issued_at)
+                VALUES (?, ?, ?)
+                """,
+                (device_id, token_sha256, format_timestamp(utc_now())),
+            )
+            return cursor.rowcount > 0
+
+    def get_device_sync_token_digest(self, device_id: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT token_sha256 FROM device_sync_credentials WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+        return str(row["token_sha256"]) if row is not None else None
+
+    def revoke_device_sync_token(self, device_id: str) -> bool:
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM device_sync_credentials WHERE device_id = ?",
+                (device_id,),
+            )
+            return cursor.rowcount > 0
 
     def save_results(self, reports: list[Mapping[str, Any]]) -> int:
         inserted = 0
@@ -665,6 +694,7 @@ class ControlPlaneStore:
             }
             for row in rows
         ]
+
     def list_audit_after(self, after_id: int, limit: int = 1_000) -> list[dict[str, Any]]:
         """Return new audit rows in write order for incremental observers."""
         with self._connect() as connection:
