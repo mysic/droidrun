@@ -13,8 +13,13 @@ Portal 本地工作流运行时的控制服务配套规格和实施计划已建�
 
 - `docs/superpowers/specs/2026-12-31-portal-workflow-package-distribution-design.md`
 - `docs/superpowers/plans/2026-12-31-portal-workflow-package-distribution-plan.md`
+- `docs/superpowers/specs/2027-01-01-portal-control-sync-design.md`
+- `docs/superpowers/plans/2027-01-01-portal-control-sync-plan.md`
 
 该契约只覆盖签名工作流包发布与 Portal 本地安装消费，不提供远程启动入口；任务何时启动仍由 Portal 本机用户决定。Portal 的设计不能单独授权本仓库扩大控制面能力。
+
+通用设备同步契约在同一认证端点中交换独立数据段。模型和工作流仍由各自签名包保护；
+`portal.workflows` 只发现并安装当前选择下发的包，不启动任务。
 
 ## 2. 控制端职责
 

@@ -1,0 +1,51 @@
+{
+  "request": {
+    "protocolVersion": 2,
+    "requestId": "request-1",
+    "deviceId": "device-1",
+    "sections": {
+      "vision.models": {
+        "schemaVersion": 1,
+        "data": {
+          "resolution": {"width": 416, "height": 896},
+          "models": [
+            {
+              "appId": "douyin",
+              "modelId": "coins",
+              "version": "1.0.0",
+              "engine": "onnxruntime"
+            }
+          ]
+        }
+      },
+      "portal.workflows": {
+        "schemaVersion": 1,
+        "data": {
+          "installed": [
+            {
+              "bundleId": "wf-1",
+              "workflowId": "daily",
+              "version": "1.0.0"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "protocolVersion": 2,
+    "requestId": "request-1",
+    "sections": {
+      "vision.models": {
+        "schemaVersion": 1,
+        "status": "ok",
+        "data": {"bundles": []}
+      },
+      "portal.workflows": {
+        "schemaVersion": 1,
+        "status": "ok",
+        "data": {"workflows": []}
+      }
+    }
+  }
+}

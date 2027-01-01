@@ -702,6 +702,73 @@ class ControlPlaneService:
             return False
         return verify_portal_workflow_package(document, self.signing_key)
 
+    def select_portal_workflow_package(
+        self,
+        bundle_id: str,
+        *,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Select one published workflow package for future Portal synchronization."""
+        document = self.store.get_portal_workflow_package(bundle_id)
+        if document is None:
+            raise ValueError(f"portal workflow package {bundle_id} does not exist")
+        if not verify_portal_workflow_package(document, self.signing_key):
+            raise ValueError(f"portal workflow package {bundle_id} failed verification")
+        selected = self.store.select_portal_workflow_package(bundle_id)
+        if selected is None:
+            raise ValueError(f"portal workflow package {bundle_id} does not exist")
+        workflow = selected["workflow"]
+        self.store.append_audit(
+            "portal_workflow_package.selected",
+            actor,
+            "portal_workflow_package",
+            bundle_id,
+            {
+                "workflow": f"{workflow['workflow_id']}@{workflow['version']}",
+                "name": workflow["name"],
+            },
+        )
+        return selected
+
+    def sync_portal_workflows(
+        self,
+        installed_workflows: Iterable[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Return explicitly selected packages whose exact identity is not installed."""
+        installed: set[tuple[str, str, str]] = set()
+        for item in installed_workflows:
+            if not isinstance(item, Mapping):
+                raise ValueError("installed workflow entries must be objects")
+            identity = tuple(
+                str(item.get(field) or "").strip()
+                for field in ("bundleId", "workflowId", "version")
+            )
+            if any(not value for value in identity):
+                raise ValueError("installed workflow identity is incomplete")
+            installed.add(identity)
+        try:
+            current = self.store.list_current_portal_workflow_packages()
+        except sqlite3.Error as error:
+            raise SyncUnavailableError("current workflow packages are unavailable") from error
+        workflows: list[dict[str, Any]] = []
+        for document in current:
+            if not verify_portal_workflow_package(document, self.signing_key):
+                raise SyncUnavailableError("current workflow package failed verification")
+            workflow = document["workflow"]
+            bundle_id = document["bundle_id"]
+            if (bundle_id, workflow["workflow_id"], workflow["version"]) in installed:
+                continue
+            workflows.append(
+                {
+                    "bundleId": bundle_id,
+                    "workflowId": workflow["workflow_id"],
+                    "version": workflow["version"],
+                    "name": workflow["name"],
+                    "url": self.publisher.workflow_package_url_for(bundle_id),
+                }
+            )
+        return {"workflows": workflows}
+
     def change_release_status(
         self,
         bundle_id: str,

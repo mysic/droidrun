@@ -103,6 +103,13 @@ class ControlPlaneStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_portal_workflow_packages_created
                     ON portal_workflow_packages(created_at DESC);
+                CREATE TABLE IF NOT EXISTS portal_workflow_current (
+                    workflow_id TEXT PRIMARY KEY,
+                    bundle_id TEXT NOT NULL UNIQUE,
+                    selected_at TEXT NOT NULL,
+                    FOREIGN KEY(bundle_id)
+                        REFERENCES portal_workflow_packages(bundle_id)
+                );
                 CREATE TABLE IF NOT EXISTS results (
                     event_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
@@ -465,6 +472,40 @@ class ControlPlaneStore:
             rows = connection.execute(
                 "SELECT payload FROM portal_workflow_packages ORDER BY created_at DESC LIMIT ?",
                 (limit,),
+            ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
+
+    def select_portal_workflow_package(self, bundle_id: str) -> dict[str, Any] | None:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT workflow_id, payload FROM portal_workflow_packages WHERE bundle_id = ?",
+                (bundle_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                """
+                INSERT INTO portal_workflow_current
+                    (workflow_id, bundle_id, selected_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(workflow_id) DO UPDATE SET
+                    bundle_id = excluded.bundle_id,
+                    selected_at = excluded.selected_at
+                """,
+                (row["workflow_id"], bundle_id, format_timestamp(utc_now())),
+            )
+            return json.loads(row["payload"])
+
+    def list_current_portal_workflow_packages(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT packages.payload
+                FROM portal_workflow_current AS current
+                JOIN portal_workflow_packages AS packages
+                    ON packages.bundle_id = current.bundle_id
+                ORDER BY current.workflow_id
+                """
             ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 

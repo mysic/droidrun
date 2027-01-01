@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,10 @@ import pytest
 from droidrun.control_plane.package_server import (
     PackageFileServer,
     package_http_binding,
+)
+from droidrun.control_plane.portal_sync import (
+    PortalSyncDispatcher,
+    SyncSectionUnavailable,
 )
 
 
@@ -235,6 +240,71 @@ def test_sync_post_returns_zero_or_one_bundle_and_head_has_no_side_effect(tmp_pa
         assert status == 200
         assert b'"bundleId":"portrait_416x896-v1"' in body
         assert len(calls) == 2
+    finally:
+        server.stop()
+
+
+def test_versioned_sync_dispatches_multiple_sections_and_isolates_unavailable_section(
+    tmp_path: Path,
+) -> None:
+    dispatcher = PortalSyncDispatcher()
+    dispatcher.register(
+        "vision.models",
+        schema_version=1,
+        handler=lambda data: {
+            "bundles": [{"bundleId": "models-1"}] if data["models"] == [] else []
+        },
+    )
+
+    def workflows(_: object) -> dict[str, object]:
+        raise SyncSectionUnavailable("workflow_catalog_unavailable")
+
+    dispatcher.register("portal.workflows", schema_version=1, handler=workflows)
+    server = PackageFileServer(
+        tmp_path,
+        "http://127.0.0.1/models",
+        host="127.0.0.1",
+        port=0,
+        sync_dispatcher=dispatcher,
+        sync_token="sync-secret",
+    )
+    server.start()
+    try:
+        payload = {
+            "protocolVersion": 2,
+            "requestId": "request-1",
+            "deviceId": "device-1",
+            "sections": {
+                "vision.models": {
+                    "schemaVersion": 1,
+                    "data": {"resolution": {"width": 416, "height": 896}, "models": []},
+                },
+                "portal.workflows": {"schemaVersion": 1, "data": {"installed": []}},
+                "future.section": {"schemaVersion": 1, "data": {}},
+            },
+        }
+        status, _, body = request(
+            server.port,
+            "POST",
+            "/models/sync",
+            headers={
+                "Authorization": "Bearer sync-secret",
+                "Content-Type": "application/json; charset=utf-8",
+                "X-Device-ID": "device-1",
+            },
+            body=json.dumps(payload),
+        )
+        response = json.loads(body)
+
+        assert status == 200
+        assert response["requestId"] == "request-1"
+        assert response["sections"]["vision.models"]["status"] == "ok"
+        assert response["sections"]["portal.workflows"] == {
+            "schemaVersion": 1,
+            "status": "unavailable",
+            "reason": "workflow_catalog_unavailable",
+        }
+        assert response["sections"]["future.section"]["status"] == "unsupported"
     finally:
         server.stop()
 

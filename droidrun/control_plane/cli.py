@@ -115,6 +115,25 @@ def workflow_package_publish(json_file: str, actor: str) -> None:
     )
 
 
+@workflow_package_group.command("select")
+@click.argument("bundle_id")
+@click.option("--actor", default="operator", show_default=True)
+def workflow_package_select(bundle_id: str, actor: str) -> None:
+    """Select one published package as the current Portal delivery target."""
+    try:
+        selected = create_default_service().select_portal_workflow_package(
+            bundle_id,
+            actor=actor,
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    workflow = selected["workflow"]
+    click.echo(
+        f"Selected workflow package {bundle_id} for "
+        f"{workflow['workflow_id']}@{workflow['version']}"
+    )
+
+
 @cli.group("model")
 def model_group() -> None:
     """Register immutable model artifact metadata."""

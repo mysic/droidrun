@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 
+from droidrun.control_plane.portal_sync import (
+    InvalidSyncRequest,
+    PortalSyncDispatcher,
+)
 from droidrun.control_plane.service import SyncUnavailableError
 
 logger = logging.getLogger("droidrun")
@@ -71,6 +75,7 @@ class PackageFileServer:
         host: str | None = None,
         port: int | None = None,
         sync_callback: object | None = None,
+        sync_dispatcher: PortalSyncDispatcher | None = None,
         sync_token: str | None = None,
         max_sync_request_bytes: int = 1024 * 1024,
     ) -> None:
@@ -87,6 +92,7 @@ class PackageFileServer:
         self.port = binding.port
         self.path_prefix = binding.path_prefix
         self.sync_callback = sync_callback
+        self.sync_dispatcher = sync_dispatcher
         self.sync_token = sync_token
         if max_sync_request_bytes <= 0:
             raise ValueError("max_sync_request_bytes must be positive")
@@ -299,6 +305,34 @@ class _PackageRequestHandler(BaseHTTPRequestHandler):
             or not hmac.compare_digest(header_device_id, device_id.strip())
         ):
             self._send_json_error(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid request")
+            return
+        if "protocolVersion" in document:
+            dispatcher = self.package_file_server.sync_dispatcher
+            if dispatcher is None:
+                self._send_json_error(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "sync_unavailable",
+                    "sync unavailable",
+                )
+                return
+            try:
+                result = dispatcher.dispatch(document)
+            except InvalidSyncRequest:
+                self._send_json_error(
+                    HTTPStatus.BAD_REQUEST,
+                    "invalid_request",
+                    "invalid request",
+                )
+                return
+            except Exception:
+                logger.exception("Versioned Portal sync failed")
+                self._send_json_error(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "internal error",
+                )
+                return
+            self._send_json(HTTPStatus.OK, result)
             return
         resolution = document.get("resolution")
         models = document.get("models")

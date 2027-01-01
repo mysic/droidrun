@@ -12,6 +12,7 @@ def run_tui():
     from droidrun.control_plane.activity_monitor import ControlPlaneActivityFeed
     from droidrun.control_plane.package_server import PackageFileServer
     from droidrun.control_plane.service import create_default_service
+    from droidrun.control_plane.sync_sections import build_portal_sync_dispatcher
 
     monitor = None
     feed = None
@@ -31,6 +32,14 @@ def run_tui():
                 return service.sync_model_bundles(width, height, models)
 
             package_server.sync_callback = sync_callback
+            package_server.sync_dispatcher = build_portal_sync_dispatcher(
+                service,
+                before_models=lambda: (
+                    service.import_training_artifacts(service.training_artifacts_root)
+                    if service.training_artifacts_root is not None
+                    else None
+                ),
+            )
             package_server.sync_token = os.environ.get("DROIDRUN_CONTROL_SYNC_TOKEN")
         if package_server is not None:
             try:
