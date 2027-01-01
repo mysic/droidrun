@@ -11,7 +11,8 @@ from droidrun.control_plane.signing import SigningKey, canonical_json
 
 
 PACKAGE_TYPE = "portal_workflow_package"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = {1, 2}
 SIGNED_FIELDS = (
     "schema_version",
     "package_type",
@@ -65,7 +66,11 @@ def validate_portal_workflow_payload(document: Mapping[str, Any]) -> dict[str, A
             f"missing workflow package fields: {', '.join(missing)}"
         )
     payload = portal_workflow_payload(document)
-    _require_int(payload, "schema_version", allowed={SCHEMA_VERSION})
+    schema_version = _require_int(
+        payload,
+        "schema_version",
+        allowed=SUPPORTED_SCHEMA_VERSIONS,
+    )
     if payload["package_type"] != PACKAGE_TYPE:
         raise PortalWorkflowPackageError("package_type must be portal_workflow_package")
     _require_identifier(payload["bundle_id"], "bundle_id")
@@ -164,7 +169,7 @@ def validate_portal_workflow_payload(document: Mapping[str, Any]) -> dict[str, A
         raise PortalWorkflowPackageError("workflow.steps must be non-empty")
     step_ids: set[str] = set()
     for index, step in enumerate(steps):
-        _validate_step(step, index, state_ids, model_keys)
+        _validate_step(step, index, state_ids, model_keys, schema_version)
         step_id = step["id"]
         if step_id in step_ids:
             raise PortalWorkflowPackageError("workflow step ids must be unique")
@@ -313,6 +318,7 @@ def _validate_step(
     index: int,
     state_ids: set[str],
     model_keys: set[tuple[str, str, str, str]],
+    schema_version: int,
 ) -> None:
     if not isinstance(step, Mapping):
         raise PortalWorkflowPackageError(f"workflow.steps[{index}] is invalid")
@@ -327,25 +333,63 @@ def _validate_step(
         "timeout_ms",
         "effect_wait_ms",
     }
-    if not required.issubset(step) or set(step) - required - {"target"}:
+    optional = {"target"}
+    if schema_version >= 2:
+        optional.add("wait_before")
+    if not required.issubset(step) or set(step) - required - optional:
         raise PortalWorkflowPackageError(f"workflow.steps[{index}] fields are invalid")
     _require_identifier(step["id"], "step.id")
     if step["from_state"] not in state_ids or step["success_state"] not in state_ids:
         raise PortalWorkflowPackageError("step states are not declared")
     action = step["action"]
-    if action not in {"TAP_TARGET", "BACK"}:
+    supported_actions = {"TAP_TARGET", "BACK"}
+    if schema_version >= 2:
+        supported_actions.add("SWIPE_UP")
+    if action not in supported_actions:
         raise PortalWorkflowPackageError("step action is unsupported")
     if action == "TAP_TARGET":
         if "target" not in step or step["target"] is None:
             raise PortalWorkflowPackageError("TAP_TARGET requires target")
         _validate_target_request(step["target"], model_keys)
-    elif step.get("target") is not None:
+    elif action == "BACK" and step.get("target") is not None:
         raise PortalWorkflowPackageError("BACK must not declare target")
+    elif action == "SWIPE_UP":
+        if step.get("target") is not None:
+            raise PortalWorkflowPackageError("SWIPE_UP must not declare target")
+        wait_before = step.get("wait_before")
+        if wait_before is not None:
+            _validate_wait_before(wait_before)
+    if action != "SWIPE_UP" and step.get("wait_before") is not None:
+        raise PortalWorkflowPackageError("wait_before is only supported on SWIPE_UP")
     _require_int(step, "max_attempts", minimum=1, maximum=10)
     _require_int(step, "timeout_ms", minimum=1, maximum=9_223_372_036_854_775_807)
     _require_int(step, "effect_wait_ms", minimum=0, maximum=9_223_372_036_854_775_807)
     if not isinstance(step["retry_while_source_state_confirmed"], bool):
         raise PortalWorkflowPackageError("retry flag must be boolean")
+
+
+def _validate_wait_before(value: Any) -> None:
+    if not isinstance(value, Mapping) or set(value) != {
+        "kind",
+        "minimum_ms",
+        "maximum_ms",
+    }:
+        raise PortalWorkflowPackageError("wait_before fields are invalid")
+    if value["kind"] != "uniform_random_ms":
+        raise PortalWorkflowPackageError("unsupported wait_before kind")
+    minimum_ms = value["minimum_ms"]
+    maximum_ms = value["maximum_ms"]
+    for name, item in (("minimum_ms", minimum_ms), ("maximum_ms", maximum_ms)):
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise PortalWorkflowPackageError(f"wait_before.{name} must be an integer")
+        if item < 0 or item > 86_400_000:
+            raise PortalWorkflowPackageError(
+                f"wait_before.{name} must be between 0 and 86400000"
+            )
+    if maximum_ms < minimum_ms:
+        raise PortalWorkflowPackageError(
+            "wait_before.maximum_ms must be greater than or equal to minimum_ms"
+        )
 
 
 def _validate_environment(requirements: Any, workflow: Mapping[str, Any]) -> None:
